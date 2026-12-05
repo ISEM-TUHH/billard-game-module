@@ -1,0 +1,56 @@
+# Prueft bei jedem PR (auch Renovate), ob sich die Abhaengigkeiten installieren,
+# alle Spielmodi importieren und das Docker-Image bauen lassen. Grundlage fuer Automerge.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: install/requirements.txt
+      - run: pip install -r install/requirements.txt
+      - run: python -m compileall -q Game main.py
+      - name: Spielmodi importieren, Historie und PDF pruefen
+        run: |
+          python - <<'PY'
+          import importlib, pathlib, pkgutil, tempfile, types
+          import Game.gamemodes as gm
+          for m in pkgutil.iter_modules(gm.__path__):
+              importlib.import_module(f"Game.gamemodes.{m.name}")
+          from Game.gamemodes.GameMode import GameMode
+          o = types.SimpleNamespace(history_file=pathlib.Path(tempfile.mkdtemp()) / "t_history.csv")
+          o.save_history = lambda h: GameMode.save_history(o, h)
+          GameMode.history(o, add={"player": "A", "team": "T1", "score": 10})
+          r = GameMode.history(o, add={"player": "B", "team": "T2", "score": 20})
+          assert [x[0] for x in r["single_table"]] == ["B", "A"], r
+          from weasyprint import HTML
+          assert len(HTML(string="<h1>Test</h1>").write_pdf()) > 100
+          print("ok")
+          PY
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - run: docker build -f dockerfile -t billiard-game-module:ci .
